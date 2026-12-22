@@ -14,6 +14,8 @@ use Iodev\Whois\Modules\ModuleType;
 
 class TldModule extends Module
 {
+    private const MAX_REFERRALS = 3;
+
     /**
      * @param ILoader $loader
      */
@@ -194,33 +196,60 @@ class TldModule extends Module
      * @param $strict
      * @param $host
      * @param $lastError
+     * @param bool[] $askedHosts Keyed by host
      * @throws ConnectionException
      * @throws WhoisException
      */
-    protected function loadParsedTo(&$outResponse, &$outInfo, $server, $domain, $strict = false, $host = null, &$lastError = null)
+    protected function loadParsedTo(&$outResponse, &$outInfo, $server, $domain, $strict = false, $host = null, &$lastError = null, array &$askedHosts = [])
     {
+        $askedHosts[$host ?: $server->getHost()] = true;
+
         try {
             $outResponse = $this->loadResponse($server, $domain, $strict, $host);
             $outInfo = $server->getParser()->parseResponse($outResponse);
         } catch (ConnectionException $e) {
             $lastError = $lastError ?: $e;
         }
+
         if (!$outInfo && $lastError && $host == $server->getHost() && $strict) {
             throw $lastError;
         }
+
         if (!$strict && !$outInfo) {
-            $this->loadParsedTo($tmpResponse, $tmpInfo, $server, $domain, true, $host, $lastError);
+            $this->loadParsedTo($tmpResponse, $tmpInfo, $server, $domain, true, $host, $lastError, $askedHosts);
             $outResponse = $tmpInfo ? $tmpResponse : $outResponse;
             $outInfo = $tmpInfo ?: $outInfo;
         }
+
         if (!$outInfo || $host == $outInfo->whoisServer) {
             return;
         }
+
         $host = $outInfo->whoisServer;
-        if ($host && $host != $server->getHost() && !$server->isCentralized()) {
-            $this->loadParsedTo($tmpResponse, $tmpInfo, $server, $domain, false, $host, $lastError);
+        if ($this->canFollowReferral($server, $host, $askedHosts)) {
+            $this->loadParsedTo($tmpResponse, $tmpInfo, $server, $domain, false, $host, $lastError, $askedHosts);
             $outResponse = $tmpInfo ? $tmpResponse : $outResponse;
             $outInfo = $tmpInfo ?: $outInfo;
         }
+    }
+
+    /**
+     * @param TldServer $server
+     * @param string $host
+     * @param bool[] $askedHosts
+     * @return bool
+     */
+    private function canFollowReferral(TldServer $server, $host, array $askedHosts)
+    {
+        if (!$host || $server->isCentralized()) {
+            return false;
+        }
+
+        // Two servers can refer to each other forever
+        if (isset($askedHosts[$host])) {
+            return false;
+        }
+
+        return count($askedHosts) <= self::MAX_REFERRALS;
     }
 }
